@@ -1,0 +1,33 @@
+<VirtualHost *:80>
+    ServerName {{ nc_domain }}
+    ServerAlias {{ ansible_host }}
+    DocumentRoot {{ nc_root }}
+    DirectoryIndex index.php
+
+    <Directory "{{ nc_root }}">
+        Require all granted
+        AllowOverride All
+        Options +FollowSymLinks -Indexes
+        <IfModule mod_dav.c>
+            Dav off
+        </IfModule>
+        SetEnv HOME {{ nc_root }}
+        SetEnv HTTP_HOME {{ nc_root }}
+    </Directory>
+
+    <Directory "{{ nc_data }}">
+        Require all denied
+    </Directory>
+
+    <FilesMatch "\.php$">
+        SetHandler application/x-httpd-php
+    </FilesMatch>
+
+    Alias /.well-known "{{ nc_root }}/.well-known"
+    RewriteEngine On
+    RewriteRule ^/\.well-known/(carddav|caldav)/?$ /remote.php/dav/ [R=301,L]
+    RewriteRule ^/\.well-known/(webfinger|nodeinfo)/?$ /index.php/.well-known/$1 [R=301,L]
+
+    ErrorLog ${APACHE_LOG_DIR}/nextcloud-error.log
+    CustomLog ${APACHE_LOG_DIR}/nextcloud-access.log combined
+</VirtualHost>

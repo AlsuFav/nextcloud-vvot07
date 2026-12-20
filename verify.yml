@@ -1,0 +1,85 @@
+---
+- name: Показать результаты установки без чтения секретов
+  hosts: nextcloud
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Каталоги и файлы приложения
+      tags: [files]
+      block:
+        - name: Проверить каталоги и владельцев
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          loop:
+            - /var/www/nextcloud
+            - /var/www/nextcloud-data
+          register: dirs
+          failed_when: not dirs.stat.isdir or dirs.stat.pw_name != 'www-data'
+
+        - name: Найти файлы и каталоги верхнего уровня
+          ansible.builtin.find:
+            paths: /var/www/nextcloud
+            file_type: any
+            recurse: false
+          register: nc_files
+
+        - name: Показать владельцев и содержимое корня сайта
+          ansible.builtin.debug:
+            msg:
+              - "{{ dirs.results[0].stat.path }} — {{ dirs.results[0].stat.pw_name }}"
+              - "{{ dirs.results[1].stat.path }} — {{ dirs.results[1].stat.pw_name }}"
+              - "{{ nc_files.files | map(attribute='path') | map('basename') | sort | join('  ') }}"
+
+    - name: Виртуальный хост
+      tags: [apache]
+      block:
+        - name: Проверить ссылку и отсутствие стандартного сайта
+          ansible.builtin.stat:
+            path: "/etc/apache2/sites-enabled/{{ item }}"
+          loop: [nextcloud.conf, 000-default.conf]
+          register: sites
+
+        - name: Проверить, что включён нужный файл
+          ansible.builtin.assert:
+            that:
+              - sites.results[0].stat.islnk
+              - sites.results[0].stat.lnk_source == '/etc/apache2/sites-available/nextcloud.conf'
+              - not sites.results[1].stat.exists
+
+        - name: Прочитать активную конфигурацию Apache
+          ansible.builtin.slurp:
+            src: /etc/apache2/sites-enabled/nextcloud.conf
+          register: vhost
+
+        - name: Показать реальный nextcloud.conf с сервера
+          ansible.builtin.debug:
+            msg: "{{ (vhost.content | b64decode).splitlines() | reject('equalto', '') | list }}"
+
+    - name: База данных и администратор
+      tags: [db]
+      become_user: postgres
+      block:
+        - name: Прочитать версию PostgreSQL, владельца базы и число таблиц
+          community.postgresql.postgresql_query:
+            login_db: nextcloud
+            query: |
+              SELECT current_setting('server_version') AS postgresql,
+                     datname AS database, pg_get_userbyid(datdba) AS owner,
+                     (SELECT count(*) FROM pg_tables
+                      WHERE schemaname = 'public' AND left(tablename, 3) = 'oc_') AS oc_tables,
+                     (SELECT uid FROM oc_users WHERE uid = 'admin') AS admin_login
+              FROM pg_database WHERE datname = current_database()
+          register: pg
+          changed_when: false
+
+        - name: Показать результат SELECT без паролей и хешей
+          ansible.builtin.debug:
+            var: pg.query_result
+
+        - name: Проверить базу, версию и наличие admin
+          ansible.builtin.assert:
+            that:
+              - pg.query_result[0].postgresql.startswith('16.')
+              - pg.query_result[0].owner == 'nextcloud'
+              - pg.query_result[0].oc_tables | int > 0
+              - pg.query_result[0].admin_login == 'admin'
